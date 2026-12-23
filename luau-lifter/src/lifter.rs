@@ -31,6 +31,7 @@ pub struct Lifter<'a> {
     constant_map: FxHashMap<usize, ast::Literal>,
     current_node: Option<NodeIndex>,
     upvalues: Vec<ast::RcLocal>,
+    include_line_metadata: bool,
 }
 
 impl<'a> Lifter<'a> {
@@ -39,6 +40,7 @@ impl<'a> Lifter<'a> {
         f_list: &'a Vec<BytecodeFunction>,
         str_list: &'a Vec<Vec<u8>>,
         function_id: usize,
+        include_line_metadata: bool,
     ) -> (
         Function,
         Vec<ast::RcLocal>,
@@ -54,6 +56,7 @@ impl<'a> Lifter<'a> {
             constant_map: FxHashMap::default(),
             current_node: None,
             upvalues: Vec::new(),
+            include_line_metadata,
         };
 
         context.lift_function();
@@ -1373,6 +1376,11 @@ impl<'a> Lifter<'a> {
                         };
 
                         let func = &self.function_list[func_index];
+                        let child_line_defined = if self.include_line_metadata && func.line_defined > 0 {
+                            Some(func.line_defined)
+                        } else {
+                            None
+                        };
                         let mut upvalues_passed = Vec::with_capacity(func.num_upvalues.into());
                         for _ in 0..func.num_upvalues {
                             let local = match iter.next().as_ref().unwrap().1 {
@@ -1398,7 +1406,11 @@ impl<'a> Lifter<'a> {
                         let function = Arc::<Mutex<_>>::default();
                         self.child_functions
                             .insert(ByAddress(function.clone()), func_index);
-                        function.lock().name = func_name;
+                        {
+                            let mut ast_function = function.lock();
+                            ast_function.name = func_name;
+                            ast_function.line_defined = child_line_defined;
+                        }
                         statements.push(
                             ast::Assign::new(
                                 vec![dest_local.into()],

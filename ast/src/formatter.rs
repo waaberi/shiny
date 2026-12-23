@@ -333,14 +333,28 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         }
     }
 
+    fn format_function_metadata_comment(&mut self, function: &crate::Function) -> fmt::Result {
+        let mut wrote = false;
+        if let Some(name) = &function.name {
+            write!(self.output, " -- name: {}", name)?;
+            wrote = true;
+        }
+        if let Some(line) = function.line_defined {
+            if wrote {
+                write!(self.output, "; line: {}", line)?;
+            } else {
+                write!(self.output, " -- line: {}", line)?;
+            }
+        }
+        Ok(())
+    }
+
 	pub(crate) fn format_closure(&mut self, closure: &Closure) -> fmt::Result {
 		write!(self.output, "function(")?;
 		self.format_closure_parameters(closure)?;
 		write!(self.output, ")")?;
 		let function = closure.function.lock();
-		if let Some(name) = &function.name {
-			write!(self.output, " -- name: {}", name)?;
-		}
+		self.format_function_metadata_comment(&function)?;
 		drop(function);
 		self.format_closure_body(closure)?;
 		write!(self.output, "end")
@@ -351,9 +365,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
 		self.format_closure_parameters(closure)?;
 		write!(self.output, ")")?;
 		let function = closure.function.lock();
-		if let Some(fname) = &function.name {
-			write!(self.output, " -- name: {}", fname)?;
-		}
+		self.format_function_metadata_comment(&function)?;
 		drop(function);
 		self.format_closure_body(closure)?;
 		write!(self.output, "end")

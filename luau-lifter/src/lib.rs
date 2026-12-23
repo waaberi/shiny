@@ -2,9 +2,12 @@ mod deserializer;
 mod instruction;
 mod lifter;
 mod op_code;
+mod recover;
 
 use ast::{
-    local_declarations::LocalDeclarer, name_locals::name_locals, replace_locals::replace_locals,
+    local_declarations::LocalDeclarer,
+    name_locals::{name_locals, name_locals_with_hints},
+    replace_locals::replace_locals,
     Traverse,
 };
 
@@ -51,18 +54,57 @@ struct Args {
     verbose: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct DecompileOptions {
+    pub inliner: bool,
+    pub smart_variable_renamer: bool,
+    pub recover_inlined_calls: bool,
+    pub include_line_metadata: bool,
+}
+
+impl Default for DecompileOptions {
+    fn default() -> Self {
+        Self {
+            inliner: true,
+            smart_variable_renamer: true,
+            recover_inlined_calls: true,
+            include_line_metadata: false,
+        }
+    }
+}
+
 pub fn decompile_bytecode(bytecode: &[u8], encode_key: u8) -> String {
+    decompile_bytecode_with_options(bytecode, encode_key, &DecompileOptions::default())
+}
+
+pub fn decompile_bytecode_with_options(
+    bytecode: &[u8],
+    encode_key: u8,
+    options: &DecompileOptions,
+) -> String {
+    let options = *options;
     let chunk = deserializer::deserialize(bytecode, encode_key).unwrap();
     match chunk {
         Bytecode::Error(msg) => msg,
         Bytecode::Chunk(chunk) => {
             let main_ast = Arc::<Mutex<ast::Function>>::default();
+            if options.include_line_metadata {
+                let line = chunk.functions[chunk.main].line_defined;
+                if line > 0 {
+                    main_ast.lock().line_defined = Some(line);
+                }
+            }
             let mut lifted = Vec::new();
             let mut stack: Vec<(Arc<Mutex<ast::Function>>, usize)> = Vec::new();
 
             // lift main on its own so its arc stays unique, try_unwrap needs that later
             let main_lifted = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                Lifter::lift(&chunk.functions, &chunk.string_table, chunk.main)
+                Lifter::lift(
+                    &chunk.functions,
+                    &chunk.string_table,
+                    chunk.main,
+                    options.include_line_metadata,
+                )
             })) {
                 Ok((function, upvalues, child_functions)) => {
                     stack.extend(child_functions.into_iter().map(|(a, f)| (a.0, f)));
@@ -81,7 +123,12 @@ pub fn decompile_bytecode(bytecode: &[u8], encode_key: u8) -> String {
 
             while let Some((ast_func, func_id)) = stack.pop() {
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    Lifter::lift(&chunk.functions, &chunk.string_table, func_id)
+                    Lifter::lift(
+                        &chunk.functions,
+                        &chunk.string_table,
+                        func_id,
+                        options.include_line_metadata,
+                    )
                 })) {
                     Ok((function, upvalues, child_functions)) => {
                         lifted.push((ast_func, function, upvalues));
@@ -124,7 +171,7 @@ pub fn decompile_bytecode(bytecode: &[u8], encode_key: u8) -> String {
                     }));
                     let result = panic::catch_unwind(move || {
                         let (ast_function, function, upvalues_in) = args.take().unwrap();
-                        decompile_function(ast_function, function, upvalues_in)
+                        decompile_function(ast_function, function, upvalues_in, options)
                     });
                     panic::set_hook(prev_hook);
 
@@ -150,7 +197,7 @@ pub fn decompile_bytecode(bytecode: &[u8], encode_key: u8) -> String {
             let mut body = match main_lifted {
                 Some((function, upvalues_in)) => {
                     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-                        decompile_function(main_ast, function, upvalues_in)
+                        decompile_function(main_ast, function, upvalues_in, options)
                     })) {
                         Ok((ba, _)) => Arc::try_unwrap(ba.0).unwrap().into_inner().body,
                         Err(e) => {
@@ -170,7 +217,14 @@ pub fn decompile_bytecode(bytecode: &[u8], encode_key: u8) -> String {
                 None => Arc::try_unwrap(main_ast).unwrap().into_inner().body,
             };
             link_upvalues(&mut body, &mut upvalues);
-            name_locals(&mut body, true);
+            if options.recover_inlined_calls {
+                recover::recover_inlined_calls(&mut body);
+            }
+            if options.smart_variable_renamer {
+                name_locals_with_hints(&mut body);
+            } else {
+                name_locals(&mut body, true);
+            }
             body.to_string()
         }
     }
@@ -180,6 +234,7 @@ fn decompile_function(
     ast_function: Arc<Mutex<ast::Function>>,
     mut function: Function,
     upvalues_in: Vec<ast::RcLocal>,
+    options: DecompileOptions,
 ) -> (ByAddress<Arc<Mutex<ast::Function>>>, Vec<ast::RcLocal>) {
     let (local_count, local_groups, upvalue_in_groups, upvalue_passed_groups) =
         cfg::ssa::construct(&mut function, &upvalues_in);
@@ -212,7 +267,9 @@ fn decompile_function(
         let dominators = simple_fast(function.graph(), function.entry().unwrap());
         changed |= structure_jumps(&mut function, &dominators);
 
-        ssa::inline::inline(&mut function, &local_to_group, &upvalue_to_group);
+        if options.inliner {
+            ssa::inline::inline(&mut function, &local_to_group, &upvalue_to_group);
+        }
 
         if structure_conditionals(&mut function)
         // || {
