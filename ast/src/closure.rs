@@ -21,6 +21,7 @@ pub struct Function {
     pub name: Option<String>,
     pub line_defined: Option<usize>,
     pub parameters: Vec<RcLocal>,
+    pub parameter_types: Vec<Option<String>>,
     pub is_variadic: bool,
     pub body: Block,
 }

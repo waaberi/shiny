@@ -275,18 +275,25 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
 
     fn format_closure_parameters(&mut self, closure: &Closure) -> fmt::Result {
         let function = closure.function.lock();
+        let formatted = function
+            .parameters
+            .iter()
+            .enumerate()
+            .map(|(index, param)| match function.parameter_types.get(index).and_then(|t| t.as_ref()) {
+                Some(ty) => format!("{}: {}", param, ty),
+                None => param.to_string(),
+            })
+            .collect::<Vec<_>>();
         write!(
             self.output,
             "{}",
             if function.is_variadic {
-                function
-                    .parameters
-                    .iter()
-                    .map(|x| x.to_string())
+                formatted
+                    .into_iter()
                     .chain(std::iter::once("...".into()))
                     .join(", ")
             } else {
-                function.parameters.iter().join(", ")
+                formatted.join(", ")
             }
         )
     }

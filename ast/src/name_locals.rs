@@ -1,5 +1,5 @@
 use itertools::Either;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use triomphe::Arc;
 
 use crate::{
@@ -12,6 +12,7 @@ struct Namer {
     counter: usize,
     upvalues: FxHashSet<RcLocal>,
     used_names: FxHashSet<String>,
+    type_hints: FxHashMap<RcLocal, String>,
 }
 
 const RESERVED_NAMES: &[&str] = &[
@@ -66,13 +67,20 @@ fn callee_hint(value: &RValue) -> Option<String> {
 
 fn rvalue_hint(value: &RValue) -> Option<String> {
     match value {
-        RValue::Index(index) => match &*index.right {
-            RValue::Literal(Literal::String(field)) => {
-                std::str::from_utf8(field).ok().and_then(sanitize_hint)
+        RValue::Index(index) => {
+            if field_path(value).is_some_and(|path| path.starts_with("Enum.")) {
+                None
+            } else {
+                match &*index.right {
+                    RValue::Literal(Literal::String(field)) => {
+                        std::str::from_utf8(field).ok().and_then(sanitize_hint)
+                    }
+                    _ => None,
+                }
             }
-            _ => None,
-        },
-        RValue::Call(call) => callee_hint(&call.value),
+        }
+        RValue::Call(call) => callee_hint(&call.value)
+            .filter(|hint| hint != "new" && hint != "from"),
         RValue::MethodCall(method_call) => sanitize_hint(&method_call.method),
         RValue::Closure(closure) => closure
             .function
@@ -320,6 +328,20 @@ impl Namer {
         }
     }
 
+    fn smart_hint(&self, local: &RcLocal, syntax: Option<String>) -> Option<String> {
+        let type_hint = self.type_hints.get(local).cloned();
+        match syntax {
+            Some(hint)
+                if !matches!(hint.as_str(), "obj" | "arg" | "value" | "num" | "text" | "flag"
+                    | "tbl" | "fn" | "new" | "from") =>
+            {
+                Some(hint)
+            }
+            Some(hint) => type_hint.or(Some(hint)),
+            None => type_hint,
+        }
+    }
+
     fn name_locals_smart(&mut self, block: &mut Block) {
         for statement in &mut block.0 {
             statement.post_traverse_values(&mut |value| -> Option<()> {
@@ -328,7 +350,8 @@ impl Namer {
                     let params = function.parameters.clone();
                     let hints = infer_param_hints(&mut function.body, &params);
                     for (i, param) in params.iter().enumerate() {
-                        self.name_local_smart(hints[i].clone(), "arg", param);
+                        let combined = self.smart_hint(param, hints[i].clone());
+                        self.name_local_smart(combined, "arg", param);
                     }
                     self.name_locals_smart(&mut function.body);
                 }
@@ -342,7 +365,9 @@ impl Namer {
                         } else {
                             assign.right.get(i).and_then(rvalue_hint)
                         };
-                        self.name_local_smart(hint, "value", lvalue.as_local().unwrap());
+                        let local = lvalue.as_local().unwrap();
+                        let combined = self.smart_hint(local, hint);
+                        self.name_local_smart(combined, "value", local);
                     }
                 }
                 Statement::If(r#if) => {
@@ -356,18 +381,21 @@ impl Namer {
                     self.name_locals_smart(&mut repeat.block.lock());
                 }
                 Statement::NumericFor(numeric_for) => {
-                    self.name_local_smart(Some("index".to_string()), "index", &numeric_for.counter);
+                    let combined = self.smart_hint(&numeric_for.counter, Some("index".to_string()));
+                    self.name_local_smart(combined, "index", &numeric_for.counter);
                     self.name_locals_smart(&mut numeric_for.block.lock());
                 }
                 Statement::GenericFor(generic_for) => {
                     for res_local in &generic_for.res_locals {
-                        self.name_local_smart(Some("item".to_string()), "item", res_local);
+                        let combined = self.smart_hint(res_local, Some("item".to_string()));
+                        self.name_local_smart(combined, "item", res_local);
                     }
                     self.name_locals_smart(&mut generic_for.block.lock());
                 }
                 Statement::Class(class) => {
                     let hint = sanitize_hint(&class.name).or_else(|| Some("class".to_string()));
-                    self.name_local_smart(hint, "class", &class.local);
+                    let combined = self.smart_hint(&class.local, hint);
+                    self.name_local_smart(combined, "class", &class.local);
                 }
                 _ => {}
             }
@@ -481,17 +509,22 @@ pub fn name_locals(block: &mut Block, rename: bool) {
         counter: 1,
         upvalues: FxHashSet::default(),
         used_names: FxHashSet::default(),
+        type_hints: FxHashMap::default(),
     };
     namer.find_upvalues(block);
     namer.name_locals(block);
 }
 
-pub fn name_locals_with_hints(block: &mut Block) {
+pub fn name_locals_with_hints(
+    block: &mut Block,
+    type_hints: FxHashMap<RcLocal, String>,
+) {
     let mut namer = Namer {
         rename: true,
         counter: 1,
         upvalues: FxHashSet::default(),
         used_names: FxHashSet::default(),
+        type_hints,
     };
     namer.find_upvalues(block);
     namer.name_locals_smart(block);

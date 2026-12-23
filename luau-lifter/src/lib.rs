@@ -1,4 +1,5 @@
 mod deserializer;
+mod infer;
 mod instruction;
 mod lifter;
 mod op_code;
@@ -60,6 +61,8 @@ pub struct DecompileOptions {
     pub smart_variable_renamer: bool,
     pub recover_inlined_calls: bool,
     pub include_line_metadata: bool,
+    pub type_inference: bool,
+    pub emit_parameter_types: bool,
 }
 
 impl Default for DecompileOptions {
@@ -69,6 +72,8 @@ impl Default for DecompileOptions {
             smart_variable_renamer: true,
             recover_inlined_calls: true,
             include_line_metadata: false,
+            type_inference: true,
+            emit_parameter_types: true,
         }
     }
 }
@@ -220,8 +225,13 @@ pub fn decompile_bytecode_with_options(
             if options.recover_inlined_calls {
                 recover::recover_inlined_calls(&mut body);
             }
+            let type_hints = if options.type_inference {
+                infer::infer_types(&body, options.emit_parameter_types)
+            } else {
+                FxHashMap::default()
+            };
             if options.smart_variable_renamer {
-                name_locals_with_hints(&mut body);
+                name_locals_with_hints(&mut body, type_hints);
             } else {
                 name_locals(&mut body, true);
             }
@@ -310,6 +320,7 @@ fn decompile_function(
     {
         let mut ast_function = ast_function.lock();
         ast_function.body = Arc::try_unwrap(block).unwrap().into_inner();
+        ast_function.parameter_types = vec![None; params.len()];
         ast_function.parameters = params;
         ast_function.is_variadic = is_variadic;
     }

@@ -185,6 +185,7 @@ impl<'a> Inliner<'a> {
 
                     if let ast::Statement::Assign(assign) = &block[stat_index]
                         && let Ok(new_rvalue) = assign.right.iter().exactly_one()
+                        && !matches!(new_rvalue, ast::RValue::Closure(_))
                     {
                         let new_rvalue_has_side_effects = new_rvalue.has_side_effects()
                             || new_rvalue
@@ -386,6 +387,7 @@ impl<'a> Inliner<'a> {
 
                         if let ast::Statement::Assign(assign) = &block[stat_index]
                             && let Ok(new_rvalue) = assign.right.iter().exactly_one()
+                            && !matches!(new_rvalue, ast::RValue::Closure(_))
                         {
                             let new_rvalue_has_side_effects = new_rvalue.has_side_effects()
                                 || new_rvalue

@@ -33,12 +33,35 @@ fn collect_pattern(
             }
             true
         }
-        RValue::Literal(_) => true,
+        RValue::Literal(_) | RValue::Global(_) => true,
         RValue::Unary(unary) => collect_pattern(&unary.value, params, counts, order),
         RValue::Binary(binary) => {
             collect_pattern(&binary.left, params, counts, order)
                 && collect_pattern(&binary.right, params, counts, order)
         }
+        RValue::Index(index) => {
+            collect_pattern(&index.left, params, counts, order)
+                && collect_pattern(&index.right, params, counts, order)
+        }
+        RValue::Call(call) => {
+            collect_pattern(&call.value, params, counts, order)
+                && call
+                    .arguments
+                    .iter()
+                    .all(|arg| collect_pattern(arg, params, counts, order))
+        }
+        RValue::MethodCall(method_call) => {
+            collect_pattern(&method_call.value, params, counts, order)
+                && method_call
+                    .arguments
+                    .iter()
+                    .all(|arg| collect_pattern(arg, params, counts, order))
+        }
+        RValue::Table(table) => table.0.iter().all(|(key, value)| {
+            key.as_ref()
+                .is_none_or(|key| collect_pattern(key, params, counts, order))
+                && collect_pattern(value, params, counts, order)
+        }),
         _ => false,
     }
 }
@@ -140,6 +163,57 @@ fn match_pattern(
                 binary.operation == candidate_binary.operation
                     && match_pattern(&binary.left, &candidate_binary.left, helper, bindings)
                     && match_pattern(&binary.right, &candidate_binary.right, helper, bindings)
+            }
+            _ => false,
+        },
+        RValue::Global(global) => {
+            matches!(candidate, RValue::Global(other) if other.0 == global.0)
+        }
+        RValue::Index(index) => match candidate {
+            RValue::Index(candidate_index) => {
+                match_pattern(&index.left, &candidate_index.left, helper, bindings)
+                    && match_pattern(&index.right, &candidate_index.right, helper, bindings)
+            }
+            _ => false,
+        },
+        RValue::Call(call) => match candidate {
+            RValue::Call(candidate_call) => {
+                call.arguments.len() == candidate_call.arguments.len()
+                    && match_pattern(&call.value, &candidate_call.value, helper, bindings)
+                    && call.arguments.iter().zip(candidate_call.arguments.iter()).all(
+                        |(pattern, candidate)| {
+                            match_pattern(pattern, candidate, helper, bindings)
+                        },
+                    )
+            }
+            _ => false,
+        },
+        RValue::MethodCall(method_call) => match candidate {
+            RValue::MethodCall(candidate_call) => {
+                method_call.method == candidate_call.method
+                    && method_call.arguments.len() == candidate_call.arguments.len()
+                    && match_pattern(&method_call.value, &candidate_call.value, helper, bindings)
+                    && method_call.arguments.iter().zip(candidate_call.arguments.iter()).all(
+                        |(pattern, candidate)| {
+                            match_pattern(pattern, candidate, helper, bindings)
+                        },
+                    )
+            }
+            _ => false,
+        },
+        RValue::Table(table) => match candidate {
+            RValue::Table(candidate_table) => {
+                table.0.len() == candidate_table.0.len()
+                    && table.0.iter().zip(candidate_table.0.iter()).all(|(p, c)| {
+                        match (p.0.as_ref(), c.0.as_ref()) {
+                            (None, None) => true,
+                            (Some(_), None) | (None, Some(_)) => false,
+                            (Some(pk), Some(ck)) => {
+                                match_pattern(pk, ck, helper, bindings)
+                                    && match_pattern(&p.1, &c.1, helper, bindings)
+                            }
+                        }
+                    })
             }
             _ => false,
         },

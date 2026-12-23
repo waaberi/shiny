@@ -2,7 +2,7 @@ use luau_lifter::{decompile_bytecode_with_options, DecompileOptions};
 
 fn usage() -> ! {
     eprintln!(
-        "usage: sunc_lifter <file> [-e] [--key N] [--no-inline] [--no-smart-names] [--no-recover-calls] [--metadata-line]"
+        "usage: sunc_lifter <file> [-e] [--key N] [--no-inline] [--no-smart-names] [--no-recover-calls] [--metadata-line] [--no-type-inference] [--no-emit-parameter-types]"
     );
     std::process::exit(2);
 }
@@ -30,6 +30,8 @@ fn main() {
             "--no-smart-names" => options.smart_variable_renamer = false,
             "--no-recover-calls" => options.recover_inlined_calls = false,
             "--metadata-line" => options.include_line_metadata = true,
+            "--no-type-inference" => options.type_inference = false,
+            "--no-emit-parameter-types" => options.emit_parameter_types = false,
             _ => usage(),
         }
         i += 1;
